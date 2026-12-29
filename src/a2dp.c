@@ -199,6 +199,12 @@ uint8_t _decoded_audio_storage[(MAX_FRAMES_PER_READ * FULL_FRAME_SAMPLES + 16) *
 int16_t * _request_buffer = 0;
 int _request_frames = 0;
 
+// btstack_sbc_decoder_init() leaves the decoder's filter memory alone, so the
+// first nine blocks that come out after it still carry the end of whatever was
+// decoded before, up to full scale. Muted; new audio takes as long to arrive.
+#define DECODER_STALE_SAMPLES (9 * 8)       // blocks x subbands
+static uint32_t _stale_samples;             // still to come out of the decoder
+
 // A ring buffer write that does not fit is refused whole, so each of these is
 // audio thrown away. Together with audio_out_underruns() they tell "source too
 // slow" apart from "source too fast, or buffer too small".
@@ -269,6 +275,12 @@ static void handle_pcm_data(int16_t * data, int num_audio_frames, int num_channe
     const btstack_audio_sink_t * audio_sink = btstack_audio_sink_get_instance();
     if (!audio_sink){
         return;
+    }
+
+    if (_stale_samples){
+        uint32_t samples = btstack_min(_stale_samples, (uint32_t) num_audio_frames);
+        memset(data, 0, samples * BYTES_PER_FRAME);
+        _stale_samples -= samples;
     }
 
     // resample into request buffer - add some additional space for resampling
@@ -354,10 +366,14 @@ static void playback_handler(int16_t * buffer, uint16_t num_audio_frames) {
 }
 
 
-static void media_processing_init(sbc_configuration_t * configuration) {
-    if (_media_initialized) return;
-
+// Everything between the packets and the output, as if nothing had played yet.
+// The decoder belongs to it as much as the queues: its filters still hold the
+// last millisecond of sound, and after a bitpool change it holds part of a
+// frame. Both would play at the next resume, ahead of the new audio - the
+// partial frame completed with bytes that are not its own, at full scale.
+static void media_processing_reset(void) {
     btstack_sbc_decoder_init(&_state, SBC_MODE_STANDARD, handle_pcm_data, NULL);
+    _stale_samples = DECODER_STALE_SAMPLES;
 
     btstack_ring_buffer_init(&_sbc_frame_ring_buffer, _sbc_frame_storage, sizeof(_sbc_frame_storage));
     btstack_ring_buffer_init(&_decoded_audio_ring_buffer, _decoded_audio_storage, sizeof(_decoded_audio_storage));
@@ -369,6 +385,13 @@ static void media_processing_init(sbc_configuration_t * configuration) {
     btstack_resample_init(&_resample_instance, NUM_CHANNELS);
     _resample_wanted   = RESAMPLE_NOMINAL;
     _resample_off_grid = false;
+}
+
+
+static void media_processing_init(sbc_configuration_t * configuration) {
+    if (_media_initialized) return;
+
+    media_processing_reset();
 
     // setup audio playback
     const btstack_audio_sink_t * audio = btstack_audio_sink_get_instance();
@@ -592,8 +615,7 @@ static void media_processing_pause(void) {
         audio->stop_stream();
     }
     // discard pending data
-    btstack_ring_buffer_reset(&_decoded_audio_ring_buffer);
-    btstack_ring_buffer_reset(&_sbc_frame_ring_buffer);
+    media_processing_reset();
 }
 
 
