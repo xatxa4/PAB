@@ -17,6 +17,7 @@ All are marked `// PAB:` in the source.
 - `usb_device.c`: the interrupt handler is a static `usb_device_irq_handler`, installed with `irq_set_exclusive_handler()` in `usb_device_start()`, instead of a global `isr_usbctrl`. A global `isr_usbctrl` overrides the vector table entry at link time even when nothing uses it, which breaks TinyUSB's USB console (`PAB_STDIO=usb`) and hangs the box at boot in Bluetooth mode. This one is PAB's own.
 - `usb_device.c`: the interrupt handler deals with finished buffers before a new SETUP packet, not after it. With both waiting, which takes no more than interrupts being off for about 100 us (each BOOTSEL sample is), the end of the previous control request was taken for part of the new one: requests were stalled, and a volume set could apply stale bytes. TinyUSB uses the same order. PAB's own.
 - `usb_device.c`: the USB error interrupts (`USB_INTS_ERROR_BITS`) are not enabled, and their handler is gone together with `_usb_dump_eps()`, which only it used. It took any receive error for an unplug and reset the device to address 0 without the host knowing, so one damaged packet silenced the sound card until it was replugged. PAB's own.
+- `usb_device.c`: `_usb_find_endpoint` skips endpoint numbers that are not in use instead of reading through their NULL pointer when the host asks for one. PAB's own.
 - `usb_device.c`: the buffer-space assert in `_usb_endpoint_hw_init` checks the real extent of the endpoint's buffers, see the build note. PAB's own, and only compiled into Debug builds.
 
 ## Build note

@@ -899,7 +899,8 @@ static struct usb_endpoint *_usb_find_endpoint(uint num) {
     }
     if (_usb_get_current_configuration()) {
         for (uint i = 1; i < count_of(_endpoints); i++) {
-            if (_endpoints[i]->descriptor->bEndpointAddress == num) {
+            // PAB: endpoint numbers that are not in use are NULL in here
+            if (_endpoints[i] && _endpoints[i]->descriptor->bEndpointAddress == num) {
                 return _endpoints[i];
             }
         }
