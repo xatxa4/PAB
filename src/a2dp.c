@@ -901,6 +901,13 @@ int read_sbc_header(uint8_t * packet, int size, int * offset, avdtp_sbc_codec_he
 static void media_handler(uint8_t seid, uint8_t *packet, uint16_t size) {
     UNUSED(seid);
 
+    // A source can have packets on their way when it pauses, and BTstack hands
+    // them over whatever state the stream is in. Kept, they would play ahead of
+    // the new audio at the next resume, and START_FRAMES of them would start
+    // the output right away - a blip after the pause, and a resume that finds
+    // it running and plays without a prebuffer.
+    if (_stream_state == STREAM_STATE_PAUSED) return;
+
     int pos = 0;
      
     avdtp_media_packet_header_t media_header;
