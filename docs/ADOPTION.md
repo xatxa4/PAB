@@ -40,6 +40,7 @@ to the tree the list was written against, before the fixes.
 | 0.4 AVDTP delay report: value, timing, tracking (found later) | **Done** | `9e76e01`…`c37cfa9` |
 | 0.5 Codec configuration buffer on the stack (found later) | **Done** | `f42bc52` |
 | 0.6 Stability audit (found later) | **Done** | `64eaa42`…`80cf4bc` |
+| 0.7 Bug check by running the code (found later) | **Done** | `1bca3a9`…`5889fed` |
 | USB sound card, steps 0–E of [`USB_DAC_PLAN.md`](USB_DAC_PLAN.md) (new personality) | **Done**, not on hardware | `c3c2bbe`…`1ba1021` |
 | 1.1 Mode descriptor | Open — next | |
 | 1.5 Watchdog | **Done** (in 0.6) | `e94cf18`, `80cf4bc` |
@@ -54,7 +55,9 @@ check on the bench is an SBC XQ (dual channel) stream, which 0.1 should turn
 from a crash into working audio, and the `I2S : ... Hz ... ppm` line at stream
 start. For 0.6: pair a new phone while another streams (no noise burst from
 the flash write, `late refills` may count), pause a source until it closes the
-stream and resume, and disconnect from the phone and reconnect at once.
+stream and resume, and disconnect from the phone and reconnect at once. For
+0.7: suspend a stream in a loud passage (take a phone call) and resume it - no
+click, no scrap of the old audio - and turn the phone's volume to 0.
 
 The USB sound card rows were built against SDK 2.1.1 only, in the usb, uart and
 none console variants, and checked with host tests and closed-loop simulations
@@ -255,6 +258,39 @@ Checked and left alone: flash access during an erase, which the DMA refill
 never needs (its IRQ handler and data are in RAM, checked in the disassembly),
 and the `cyw43 buffer overflow` panic in the SDK's shared bus code, which the
 watchdog now turns into a restart.
+
+### 0.7 Bug check by running the code
+
+Another pass, this time with the code running instead of being read. The built
+images ran in an RP2040 emulator (rp2040js, with a model of the USB controller
+and a scripted host). The Bluetooth sources, unmodified, ran on a PC on the real
+BTstack with the address and undefined behaviour sanitizers, connected to an
+emulated phone (Bumble); what reached the DAC was recorded and measured. Nothing
+here has been on hardware either.
+
+| Found | Effect | Fix | Commit |
+|---|---|---|---|
+| The vendored USB stack took any receive error for an unplug and reset itself to address 0 | One damaged packet and the sound card is silent until replugged | Error interrupts off, as in TinyUSB; the host repeats | `1bca3a9` |
+| ...and handled a new SETUP packet before the end of the previous request, when both were waiting | Requests stalled, or a volume change applied stale bytes, up to full volume | Finished buffers first | `a9537c8` |
+| ...and followed a NULL pointer when asked for an endpoint that does not exist | None seen; it read the boot ROM | Checked | `fb48cea` |
+| A bus reset or SET_CONFIGURATION left the sound card on its old alternate setting | Wrong answer to GET_INTERFACE, an underrun counted where there was none | Back to 0, through the stack's own hook | `1aac8eb` |
+| Packets still on their way when the source pauses were queued | A scrap of the old audio during the pause or at the resume, which then had no prebuffer | Dropped while paused | `5f69e09` |
+| Room for two decoded frames is not enough when the source more than doubles its bitpool | A click at each such step | Room for the most one read can complete, 12 | `fbb778b` |
+| AVRCP volume 0 was the scale's first step, -42 dB | Audible with the phone's slider at the bottom | 0 is silence | `08b5218` |
+| A pause did not reset the SBC decoder, and BTstack's reset does not clear its filters | A click as loud as the old audio at every resume; after a bitpool change 4 ms of garbage at full scale | Reset with the queues, first 72 samples muted | `c9e5542` |
+| BTstack's decoder refuses every normal frame after one with less audio in it | One damaged frame can silence the speaker until the source disconnects | Decoder started over when it is fed without giving any audio | `fe6bd2b` |
+| `i2s_get_freq()` in the vendored I2S library had no `return` | None: the firmware only uses the library's PIO programs | Added | `5889fed` |
+
+Checked and left alone: the drift correction at 48 kHz. The closest divider the
+PIO has makes the DAC clock 64 ppm fast there (-12 ppm at 44.1 kHz), so with most
+sources the queue sinks to the lower edge of its band and is held there by
+stretching about 2 % of the time, with 14 kHz some 2 dB down while that runs. Some
+streams are there from the start, because a start leaves the queue two to three
+output buffers short of `START_FRAMES` and a buffer is 4.35 frames at 48 kHz: up
+to a quarter of their first five seconds is stretched. Starting at 33 frames
+(13-21 ms more latency) or lowering the edge to 17 (5-15 ms less reserve against
+dropouts) only puts it off by a few minutes. An interpolator better than the
+linear one would end it.
 
 ---
 
