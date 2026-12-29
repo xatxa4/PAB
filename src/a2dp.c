@@ -75,7 +75,8 @@
 #define NUM_CHANNELS       2
 #define BYTES_PER_FRAME    (2*NUM_CHANNELS)
 
-// Highest bitpool _sbc_capabilities offers a source.
+// Lowest and highest bitpool _sbc_capabilities offers a source.
+#define ADVERTISED_MIN_BITPOOL 2
 #define ADVERTISED_MAX_BITPOOL 53
 
 // SBC frame length in bytes (A2DP spec 12.9): header and CRC, scale factors,
@@ -89,6 +90,14 @@
 // (119), so a dual channel stream - SBC XQ - overran the stack buffer in
 // playback_handler. Derived, so raising ADVERTISED_MAX_BITPOOL grows it to match.
 #define MAX_SBC_FRAME_SIZE SBC_FRAME_BYTES(2, 8, 16 * 2 * ADVERTISED_MAX_BITPOOL)
+
+// The most frames one read from the SBC ring can complete. Reads are sized by
+// the newest packet's frame size, so after the source raises its bitpool one
+// read can hold several of the older, smaller frames, and finish one more that
+// the decoder had all but the last byte of. Worst in the same configuration:
+// 20 bytes at bitpool 2, so 12 frames in a read of 224.
+#define SMALL_SBC_FRAME_SIZE SBC_FRAME_BYTES(2, 8, 16 * 2 * ADVERTISED_MIN_BITPOOL)
+#define MAX_FRAMES_PER_READ  ((SMALL_SBC_FRAME_SIZE - 1 + MAX_SBC_FRAME_SIZE) / SMALL_SBC_FRAME_SIZE)
 
 // The most bytes a full frame's worth of samples can take: dual channel with 4
 // blocks of 4 subbands, which pays a header and scale factors for every 16
@@ -150,7 +159,7 @@ typedef enum {
 static const uint8_t _sbc_capabilities[] = {
     0xFF,  // (AVDTP_SBC_44100 << 4) | AVDTP_SBC_STEREO,
     0xFF,  // (AVDTP_SBC_BLOCK_LENGTH_16 << 4) | (AVDTP_SBC_SUBBANDS_8 << 2) | AVDTP_SBC_ALLOCATION_METHOD_LOUDNESS
-    2, ADVERTISED_MAX_BITPOOL
+    ADVERTISED_MIN_BITPOOL, ADVERTISED_MAX_BITPOOL
 };
 uint8_t _seid = 0;
 uint16_t _cid = 0;
@@ -183,11 +192,10 @@ btstack_ring_buffer_t _decoded_audio_ring_buffer = {0};
 uint8_t _sbc_frame_storage[OPTIMAL_FRAMES_MAX * MAX_SBC_BYTES_PER_FULL_FRAME + ADDITIONAL_FRAMES * MAX_SBC_FRAME_SIZE] = {0};
 _Static_assert(sizeof(_sbc_frame_storage) >= OPTIMAL_FRAMES_MAX * MAX_SBC_BYTES_PER_FULL_FRAME + MAX_FRAMES_PER_PACKET * MAX_SBC_FRAME_SIZE,
                "SBC ring cannot take a full packet of the largest frames on top of the target depth");
-// Room for two decoded frames. Reads from the SBC ring are sized by the newest
-// packet's frame size, so after the source raises its bitpool one read can
-// complete two of the older, smaller frames, and the second one's output has
-// to wait here.
-uint8_t _decoded_audio_storage[(2*128+16) * BYTES_PER_FRAME] = {0};
+// Room for every decoded frame one read can complete, at 128 samples each plus
+// what the resampler adds: the first fills up the output's buffer, the others
+// have to wait here.
+uint8_t _decoded_audio_storage[(MAX_FRAMES_PER_READ * FULL_FRAME_SAMPLES + 16) * BYTES_PER_FRAME] = {0};
 int16_t * _request_buffer = 0;
 int _request_frames = 0;
 
