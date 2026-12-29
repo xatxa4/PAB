@@ -986,16 +986,22 @@ static void __isr usb_device_irq_handler(void) {
     DEBUG_PINS_SET(usb_irq, 1);
 
     uint32_t handled = 0;
-    if (status & USB_INTS_SETUP_REQ_BITS) {
-        handled |= USB_INTS_SETUP_REQ_BITS;
-        _usb_handle_setup_packet(remove_volatile_cast(struct usb_setup_packet *, &usb_dpram->setup_packet));
-        usb_hw_clear->sie_status = USB_SIE_STATUS_SETUP_REC_BITS;
-    }
-
+    // PAB: finished buffers before the SETUP packet, the other way round from
+    // upstream. When something has held this interrupt off, both can be waiting,
+    // and then the endpoint 0 buffer that finished belongs to the request before
+    // this one. Handled second, it was taken for the new request's: a SET used
+    // whatever the buffer still held as its value (the volume could jump to
+    // full), other requests were stalled. TinyUSB has the same order.
     if (status & USB_INTS_BUFF_STATUS_BITS) {
         handled |= USB_INTS_BUFF_STATUS_BITS;
         _usb_handle_buffer();
         // Interrupt is cleared when buff flag is cleared
+    }
+
+    if (status & USB_INTS_SETUP_REQ_BITS) {
+        handled |= USB_INTS_SETUP_REQ_BITS;
+        _usb_handle_setup_packet(remove_volatile_cast(struct usb_setup_packet *, &usb_dpram->setup_packet));
+        usb_hw_clear->sie_status = USB_SIE_STATUS_SETUP_REC_BITS;
     }
 
     if (status & USB_INTS_BUS_RESET_BITS) {
