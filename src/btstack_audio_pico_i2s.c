@@ -152,8 +152,9 @@ static int btstack_audio_pico_sink_init(
 
 static void btstack_audio_pico_sink_set_volume(uint8_t volume){
     if (volume > 127) volume = 127;
-    // AVRCP 0..127 mapped so 127 is unity and 0 lands where it always has
-    audio_out_set_volume(((int32_t) volume + 1) * 512);
+    // 127 is unity. 0 is silence, because AVRCP defines it as 0 %: one step of
+    // the scale is -42dB, still audible with the phone's slider at the bottom.
+    audio_out_set_volume((volume == 0) ? 0 : ((int32_t) volume + 1) * 512);
 }
 
 static void btstack_audio_pico_sink_start_stream(void){
