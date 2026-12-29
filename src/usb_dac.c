@@ -509,11 +509,12 @@ static int32_t ring[USB_DAC_RING_FRAMES * 2];
 static volatile uint32_t write_index;       // USB interrupt only
 static volatile uint32_t read_index;        // main loop only
 
-// Bumped in the USB interrupt on every SET_INTERFACE and whenever SET_CUR
-// changes the rate. The main loop restarts the stream when it differs from the
-// one playback started with, so an alt 2 -> 0 -> 2 bounce between two loop
-// iterations, which leaves alt and rate as they were, still flushes the ring
-// instead of playing what the old selection left in it.
+// Bumped in the USB interrupt on every SET_INTERFACE, SET_CONFIGURATION and bus
+// reset, and whenever SET_CUR changes the rate. The main loop restarts the
+// stream when it differs from the one playback started with, so an alt 2 -> 0
+// -> 2 bounce between two loop iterations, which leaves alt and rate as they
+// were, still flushes the ring instead of playing what the old selection left
+// in it.
 static volatile uint32_t stream_generation;
 
 static volatile bool     accepting;         // set by the main loop only: false drops packets
@@ -786,6 +787,15 @@ static struct usb_transfer audio_out_transfer, feedback_transfer;
 
 static uint32_t device_started_us;     // main loop only: time_us_32() at usb_device_start()
 
+// USB interrupt. A bus reset and SET_CONFIGURATION put the streaming interface
+// back on alt 0 without a SET_INTERFACE to say so. The stack leaves its copy of
+// the alt alone, which is what GET_INTERFACE answers with, so both are reset
+// here.
+static void device_configured(__unused struct usb_device *device, __unused bool configured){
+    as_interface.alt = 0;
+    as_set_alternate(&as_interface, 0);
+}
+
 static void usb_dac_start_device(void){
     pico_get_unique_board_id_string(serial_string, sizeof(serial_string));
 
@@ -811,6 +821,7 @@ static void usb_dac_start_device(void){
         printf("USB DAC         : cannot set up the USB device\n");
         return;
     }
+    device->on_configure = device_configured;
     usb_device_start();
     device_started_us = time_us_32();
 }
