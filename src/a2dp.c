@@ -75,7 +75,8 @@
 #define NUM_CHANNELS       2
 #define BYTES_PER_FRAME    (2*NUM_CHANNELS)
 
-// Highest bitpool _sbc_capabilities offers a source.
+// Lowest and highest bitpool _sbc_capabilities offers a source.
+#define ADVERTISED_MIN_BITPOOL 2
 #define ADVERTISED_MAX_BITPOOL 53
 
 // SBC frame length in bytes (A2DP spec 12.9): header and CRC, scale factors,
@@ -89,6 +90,14 @@
 // (119), so a dual channel stream - SBC XQ - overran the stack buffer in
 // playback_handler. Derived, so raising ADVERTISED_MAX_BITPOOL grows it to match.
 #define MAX_SBC_FRAME_SIZE SBC_FRAME_BYTES(2, 8, 16 * 2 * ADVERTISED_MAX_BITPOOL)
+
+// The most frames one read from the SBC ring can complete. Reads are sized by
+// the newest packet's frame size, so after the source raises its bitpool one
+// read can hold several of the older, smaller frames, and finish one more that
+// the decoder had all but the last byte of. Worst in the same configuration:
+// 20 bytes at bitpool 2, so 12 frames in a read of 224.
+#define SMALL_SBC_FRAME_SIZE SBC_FRAME_BYTES(2, 8, 16 * 2 * ADVERTISED_MIN_BITPOOL)
+#define MAX_FRAMES_PER_READ  ((SMALL_SBC_FRAME_SIZE - 1 + MAX_SBC_FRAME_SIZE) / SMALL_SBC_FRAME_SIZE)
 
 // The most bytes a full frame's worth of samples can take: dual channel with 4
 // blocks of 4 subbands, which pays a header and scale factors for every 16
@@ -150,7 +159,7 @@ typedef enum {
 static const uint8_t _sbc_capabilities[] = {
     0xFF,  // (AVDTP_SBC_44100 << 4) | AVDTP_SBC_STEREO,
     0xFF,  // (AVDTP_SBC_BLOCK_LENGTH_16 << 4) | (AVDTP_SBC_SUBBANDS_8 << 2) | AVDTP_SBC_ALLOCATION_METHOD_LOUDNESS
-    2, ADVERTISED_MAX_BITPOOL
+    ADVERTISED_MIN_BITPOOL, ADVERTISED_MAX_BITPOOL
 };
 uint8_t _seid = 0;
 uint16_t _cid = 0;
@@ -183,13 +192,28 @@ btstack_ring_buffer_t _decoded_audio_ring_buffer = {0};
 uint8_t _sbc_frame_storage[OPTIMAL_FRAMES_MAX * MAX_SBC_BYTES_PER_FULL_FRAME + ADDITIONAL_FRAMES * MAX_SBC_FRAME_SIZE] = {0};
 _Static_assert(sizeof(_sbc_frame_storage) >= OPTIMAL_FRAMES_MAX * MAX_SBC_BYTES_PER_FULL_FRAME + MAX_FRAMES_PER_PACKET * MAX_SBC_FRAME_SIZE,
                "SBC ring cannot take a full packet of the largest frames on top of the target depth");
-// Room for two decoded frames. Reads from the SBC ring are sized by the newest
-// packet's frame size, so after the source raises its bitpool one read can
-// complete two of the older, smaller frames, and the second one's output has
-// to wait here.
-uint8_t _decoded_audio_storage[(2*128+16) * BYTES_PER_FRAME] = {0};
+// Room for every decoded frame one read can complete, at 128 samples each plus
+// what the resampler adds: the first fills up the output's buffer, the others
+// have to wait here.
+uint8_t _decoded_audio_storage[(MAX_FRAMES_PER_READ * FULL_FRAME_SAMPLES + 16) * BYTES_PER_FRAME] = {0};
 int16_t * _request_buffer = 0;
 int _request_frames = 0;
+
+// btstack_sbc_decoder_init() leaves the decoder's filter memory alone, so the
+// first nine blocks that come out after it still carry the end of whatever was
+// decoded before, up to full scale. Muted; new audio takes as long to arrive.
+#define DECODER_STALE_SAMPLES (9 * 8)       // blocks x subbands
+static uint32_t _stale_samples;             // still to come out of the decoder
+
+// BTstack's decoder takes the size of the last frame it decoded for the room it
+// has for the next one. After a frame with less audio than the rest - a damaged
+// one whose header happens to pass its 8 bit CRC - it refuses every normal
+// frame, and the speaker stays silent until the source disconnects. So it is
+// started over once it has been fed more often without giving any audio than one
+// frame can take: the largest frame takes 12 reads of the smallest size, the
+// same ratio as MAX_FRAMES_PER_READ.
+#define DECODER_STUCK_READS   MAX_FRAMES_PER_READ
+static unsigned _reads_without_audio;
 
 // A ring buffer write that does not fit is refused whole, so each of these is
 // audio thrown away. Together with audio_out_underruns() they tell "source too
@@ -197,6 +221,7 @@ int _request_frames = 0;
 static uint32_t _sbc_frames_dropped;    // SBC ring full
 static uint32_t _pcm_frames_dropped;    // decoded PCM ring full
 static uint32_t _sbc_frames_rejected;   // larger than MAX_SBC_FRAME_SIZE
+static uint32_t _decoder_restarts;      // see DECODER_STUCK_READS
 
 static btstack_timer_source_t _delay_timer;
 static uint16_t _delay_pending;         // value waiting to go out, 0 if none
@@ -263,6 +288,14 @@ static void handle_pcm_data(int16_t * data, int num_audio_frames, int num_channe
         return;
     }
 
+    _reads_without_audio = 0;
+
+    if (_stale_samples){
+        uint32_t samples = btstack_min(_stale_samples, (uint32_t) num_audio_frames);
+        memset(data, 0, samples * BYTES_PER_FRAME);
+        _stale_samples -= samples;
+    }
+
     // resample into request buffer - add some additional space for resampling
     resample_prepare(num_audio_frames);
     int16_t  output_buffer[(128+16) * NUM_CHANNELS]; // 16 * 8 * 2
@@ -289,11 +322,12 @@ static void handle_pcm_data(int16_t * data, int num_audio_frames, int num_channe
 // make the problem worse.
 static void report_drops(void) {
     static uint32_t last_ms;
-    static uint32_t reported_dropped, reported_pcm, reported_rejected;
+    static uint32_t reported_dropped, reported_pcm, reported_rejected, reported_restarts;
 
     if (_sbc_frames_dropped == reported_dropped &&
         _pcm_frames_dropped == reported_pcm &&
-        _sbc_frames_rejected == reported_rejected) return;
+        _sbc_frames_rejected == reported_rejected &&
+        _decoder_restarts == reported_restarts) return;
 
     uint32_t now = btstack_run_loop_get_time_ms();
     if ((uint32_t) (now - last_ms) < 1000) return;
@@ -302,8 +336,17 @@ static void report_drops(void) {
     reported_dropped  = _sbc_frames_dropped;
     reported_pcm      = _pcm_frames_dropped;
     reported_rejected = _sbc_frames_rejected;
-    printf("A2DP  Sink      : frames dropped: %lu SBC ring full, %lu PCM ring full, %lu SBC too large\n",
-           (unsigned long) reported_dropped, (unsigned long) reported_pcm, (unsigned long) reported_rejected);
+    reported_restarts = _decoder_restarts;
+    printf("A2DP  Sink      : frames dropped: %lu SBC ring full, %lu PCM ring full, %lu SBC too large; %lu decoder restarts\n",
+           (unsigned long) reported_dropped, (unsigned long) reported_pcm, (unsigned long) reported_rejected,
+           (unsigned long) reported_restarts);
+}
+
+
+static void decoder_start(void) {
+    btstack_sbc_decoder_init(&_state, SBC_MODE_STANDARD, handle_pcm_data, NULL);
+    _stale_samples       = DECODER_STALE_SAMPLES;
+    _reads_without_audio = 0;
 }
 
 
@@ -334,7 +377,12 @@ static void playback_handler(int16_t * buffer, uint16_t num_audio_frames) {
         // decode frame
         uint8_t sbc_frame[MAX_SBC_FRAME_SIZE];
         btstack_ring_buffer_read(&_sbc_frame_ring_buffer, sbc_frame, _sbc_frame_size, &bytes_read);
+        _reads_without_audio++;             // handle_pcm_data() clears it
         btstack_sbc_decoder_process_data(&_state, 0, sbc_frame, _sbc_frame_size);
+        if (_reads_without_audio > DECODER_STUCK_READS) {
+            decoder_start();
+            _decoder_restarts++;
+        }
     }
 
     // ran dry: the caller's buffer is reused between calls, so anything we do
@@ -346,10 +394,13 @@ static void playback_handler(int16_t * buffer, uint16_t num_audio_frames) {
 }
 
 
-static void media_processing_init(sbc_configuration_t * configuration) {
-    if (_media_initialized) return;
-
-    btstack_sbc_decoder_init(&_state, SBC_MODE_STANDARD, handle_pcm_data, NULL);
+// Everything between the packets and the output, as if nothing had played yet.
+// The decoder belongs to it as much as the queues: its filters still hold the
+// last millisecond of sound, and after a bitpool change it holds part of a
+// frame. Both would play at the next resume, ahead of the new audio - the
+// partial frame completed with bytes that are not its own, at full scale.
+static void media_processing_reset(void) {
+    decoder_start();
 
     btstack_ring_buffer_init(&_sbc_frame_ring_buffer, _sbc_frame_storage, sizeof(_sbc_frame_storage));
     btstack_ring_buffer_init(&_decoded_audio_ring_buffer, _decoded_audio_storage, sizeof(_decoded_audio_storage));
@@ -361,6 +412,13 @@ static void media_processing_init(sbc_configuration_t * configuration) {
     btstack_resample_init(&_resample_instance, NUM_CHANNELS);
     _resample_wanted   = RESAMPLE_NOMINAL;
     _resample_off_grid = false;
+}
+
+
+static void media_processing_init(sbc_configuration_t * configuration) {
+    if (_media_initialized) return;
+
+    media_processing_reset();
 
     // setup audio playback
     const btstack_audio_sink_t * audio = btstack_audio_sink_get_instance();
@@ -584,8 +642,7 @@ static void media_processing_pause(void) {
         audio->stop_stream();
     }
     // discard pending data
-    btstack_ring_buffer_reset(&_decoded_audio_ring_buffer);
-    btstack_ring_buffer_reset(&_sbc_frame_ring_buffer);
+    media_processing_reset();
 }
 
 
@@ -900,6 +957,13 @@ int read_sbc_header(uint8_t * packet, int size, int * offset, avdtp_sbc_codec_he
 
 static void media_handler(uint8_t seid, uint8_t *packet, uint16_t size) {
     UNUSED(seid);
+
+    // A source can have packets on their way when it pauses, and BTstack hands
+    // them over whatever state the stream is in. Kept, they would play ahead of
+    // the new audio at the next resume, and START_FRAMES of them would start
+    // the output right away - a blip after the pause, and a resume that finds
+    // it running and plays without a prebuffer.
+    if (_stream_state == STREAM_STATE_PAUSED) return;
 
     int pos = 0;
      

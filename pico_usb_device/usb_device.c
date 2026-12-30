@@ -100,30 +100,6 @@ static uint _ep_buffer_count(const struct usb_endpoint *ep) {
     return ep->double_buffered ? 2 : 1;
 }
 
-#ifndef NDEBUG
-static void _usb_dump_eps(void)
-{
-    printf("\n");
-    for (int num = 1; num < PICO_USBDEV_MAX_ENDPOINTS; num++) {
-        for(int b = 0; b < 2; b++)
-        {
-            struct usb_endpoint *ep = _endpoints[num];
-            uint16_t ctrl = (uint16_t) *_usb_buf_ctrl_narrow(ep, b);
-            uint8_t pid = (ctrl & USB_BUF_CTRL_DATA1_PID) ? 1 : 0;
-            printf("ep %d %s <= 0x%04x (DATA%d", ep->num,  usb_endpoint_dir_string(ep), ctrl, pid);
-            if (ctrl & USB_BUF_CTRL_FULL)
-            { printf(", FULL"); }
-            if (ctrl & USB_BUF_CTRL_LAST)
-            { printf(", LAST"); }
-            if (ctrl & USB_BUF_CTRL_SEL)
-            { printf(", SEL"); }
-            printf(", LEN = %04x)\n", ctrl & USB_BUF_CTRL_LEN_MASK);
-        }
-    }
-    usb_reset_trace();
-}
-#endif
-
 /**
  * Reset the buffers for an endpoint to CPU ownership, aborting the buffers if necessary
  * @param ep
@@ -923,7 +899,8 @@ static struct usb_endpoint *_usb_find_endpoint(uint num) {
     }
     if (_usb_get_current_configuration()) {
         for (uint i = 1; i < count_of(_endpoints); i++) {
-            if (_endpoints[i]->descriptor->bEndpointAddress == num) {
+            // PAB: endpoint numbers that are not in use are NULL in here
+            if (_endpoints[i] && _endpoints[i]->descriptor->bEndpointAddress == num) {
                 return _endpoints[i];
             }
         }
@@ -1010,16 +987,22 @@ static void __isr usb_device_irq_handler(void) {
     DEBUG_PINS_SET(usb_irq, 1);
 
     uint32_t handled = 0;
-    if (status & USB_INTS_SETUP_REQ_BITS) {
-        handled |= USB_INTS_SETUP_REQ_BITS;
-        _usb_handle_setup_packet(remove_volatile_cast(struct usb_setup_packet *, &usb_dpram->setup_packet));
-        usb_hw_clear->sie_status = USB_SIE_STATUS_SETUP_REC_BITS;
-    }
-
+    // PAB: finished buffers before the SETUP packet, the other way round from
+    // upstream. When something has held this interrupt off, both can be waiting,
+    // and then the endpoint 0 buffer that finished belongs to the request before
+    // this one. Handled second, it was taken for the new request's: a SET used
+    // whatever the buffer still held as its value (the volume could jump to
+    // full), other requests were stalled. TinyUSB has the same order.
     if (status & USB_INTS_BUFF_STATUS_BITS) {
         handled |= USB_INTS_BUFF_STATUS_BITS;
         _usb_handle_buffer();
         // Interrupt is cleared when buff flag is cleared
+    }
+
+    if (status & USB_INTS_SETUP_REQ_BITS) {
+        handled |= USB_INTS_SETUP_REQ_BITS;
+        _usb_handle_setup_packet(remove_volatile_cast(struct usb_setup_packet *, &usb_dpram->setup_packet));
+        usb_hw_clear->sie_status = USB_SIE_STATUS_SETUP_REC_BITS;
     }
 
     if (status & USB_INTS_BUS_RESET_BITS) {
@@ -1028,24 +1011,6 @@ static void __isr usb_device_irq_handler(void) {
         _usb_handle_bus_reset();
         usb_hw_clear->sie_status = USB_SIE_STATUS_BUS_RESET_BITS;
         rp2040_usb_device_enumeration_fix();
-    }
-
-    if (status & USB_INTS_ERROR_BITS) {
-        handled |= (status & USB_INTS_ERROR_BITS);
-#ifndef NDEBUG
-        _usb_dump_eps();
-#endif
-        //uint32_t errs = usb_hw->sie_status;
-        usb_warn("Error 0x%lx (sie status 0x%lx)\n", (status & USB_INTS_ERROR_BITS), usb_hw->sie_status);
-        if (usb_hw->sie_status & USB_SIE_STATUS_DATA_SEQ_ERROR_BITS) {
-            usb_dump_trace();
-            usb_warn("Data seq error\n");
-            usb_hw_clear->sie_status = USB_SIE_STATUS_DATA_SEQ_ERROR_BITS;
-        } else {
-            // Assume we have been unplugged
-            usb_debug("Assuming unplugged\n");
-            _usb_handle_bus_reset();
-        }
     }
 
     if (status ^ handled) {
@@ -1250,8 +1215,15 @@ void usb_device_start() {
     // Pull up starts the show. Enable IRQ for EP0 buffer done
     usb_hw->sie_ctrl = USB_SIE_CTRL_PULLUP_EN_BITS | USB_SIE_CTRL_EP0_INT_1BUF_BITS;
     // Present pull up before enabling bus reset irq
-    usb_hw->inte = USB_INTS_BUFF_STATUS_BITS | USB_INTS_BUS_RESET_BITS | USB_INTS_SETUP_REQ_BITS |
-                   USB_INTS_ERROR_BITS;// | USB_INTS_EP_STALL_NAK_BITS;
+    // PAB: without USB_INTS_ERROR_BITS. The handler took any receive error (CRC,
+    // bit stuffing, timeout, overflow) for an unplug and put the device back to
+    // address 0. The host is not told and keeps talking to the old address, so
+    // one damaged packet silenced the box until it was replugged. Nothing needs
+    // doing about an error: the host repeats a transfer that failed, and a lost
+    // audio packet is 1 ms. A real replug brings its own bus reset. TinyUSB
+    // leaves these off on this controller too.
+    usb_hw->inte = USB_INTS_BUFF_STATUS_BITS | USB_INTS_BUS_RESET_BITS |
+                   USB_INTS_SETUP_REQ_BITS;// | USB_INTS_EP_STALL_NAK_BITS;
 
     // PAB: see usb_device_irq_handler
     irq_set_exclusive_handler(USBCTRL_IRQ, usb_device_irq_handler);

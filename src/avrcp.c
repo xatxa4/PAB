@@ -49,8 +49,8 @@ static uint16_t _cid = 0;
 static bool _playing = false;
 
 // Full scale until the source says otherwise. A source that does not use AVRCP
-// absolute volume attenuates the stream itself, and starting at 0 would put
-// that on top of a fixed -42dB here.
+// absolute volume attenuates the stream itself, and starting at 0 would leave
+// it silent.
 static uint8_t _volume = 127;
 
 // ~16 presses to cross the full range
