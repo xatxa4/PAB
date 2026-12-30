@@ -49,6 +49,7 @@
 
 #include "app_mode.h"
 #include "bt.h"
+#include "display.h"
 #include "mode_button.h"
 #include "usb_dac.h"
 #include "pab_version.h"
@@ -160,6 +161,8 @@ int main() {
 
     printf("PAB             : %s\n", PAB_GIT_VERSION);
     printf("MODE            : %s\n", app_mode_name(mode));
+
+    display_show_mode(mode);    // before audio runs: drawing blocks, see display.h
 
     switch (mode) {
         case APP_MODE_USB_DAC:

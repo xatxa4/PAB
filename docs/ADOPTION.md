@@ -45,7 +45,7 @@ to the tree the list was written against, before the fixes.
 | 1.1 Mode descriptor | Open — next | |
 | 1.5 Watchdog | **Done** (in 0.6) | `e94cf18`, `80cf4bc` |
 | 1.5 Fault record, last-known-good mode | Open — after 1.1 | |
-| 1.6 Display off the audio thread | Open — no display code yet | |
+| 1.6 Display off the audio thread | Not needed yet: `display.c` draws once at boot, before audio runs. Open for anything drawn while it plays | |
 | Tier 3 `PAB_MODES` | Open | |
 | Measurement, then Tier 2 | Open — Tier 2 waits on 1.1 and the numbers | |
 

@@ -42,6 +42,7 @@ pico_generate_pio_header(${PROJECT_NAME} ${CMAKE_CURRENT_LIST_DIR}/pico_i2s_pio/
 set(PAB_SOURCES
     src/audio_out.c
     src/app_mode.c
+    src/display.c
     src/btstack_audio_pico_i2s.c
     src/mode_button.c
     src/usb_dac.c
@@ -100,6 +101,10 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
     PICO_AUDIO_I2S_MAX_SAMPLE_RATE=96000
     # RUN_PIN=22
     CONN_PIN=26
+    # SSD1306 OLED, 128x64, on I2C0 at address 0x3C
+    DISPLAY_SDA_PIN=4
+    DISPLAY_SCL_PIN=5
+    DISPLAY_ON_MS=5000                # then it turns off
     # The deepest measured path - a packet that starts the stream, decoding
     # inside the BTstack IRQ with USB and DMA IRQs nested on top - needs ~2.5KB
     # against the default 2KB reservation. It worked only because nothing sits
@@ -133,6 +138,7 @@ target_link_libraries(${PROJECT_NAME}
     hardware_clocks
     hardware_dma
     hardware_flash
+    hardware_i2c
     hardware_pio
     pico_flash
     pico_btstack_sbc_decoder

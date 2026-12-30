@@ -17,6 +17,8 @@ an S/PDIF receiver could follow.
 | BCK | GP21 | clock pin base + 1 |
 | MCLK | — | off by default, see `CMakeLists.txt` |
 | Connection indicator | GP26 | high while a stream is established (Bluetooth) or playing (USB sound card) |
+| Display SDA | GP4 | optional, see Display |
+| Display SCL | GP5 | |
 
 ## Modes
 
@@ -62,6 +64,20 @@ Two things worth knowing:
   probably what you wanted.
 - The LED lives on the radio chip, so it only lights in Bluetooth mode. USB
   sound card mode never brings the radio up, and switching out of it is silent.
+
+## Display
+
+An optional 0.96" SSD1306 OLED (128x64, I2C, address `0x3C`) shows which input
+is in use, a USB or a Bluetooth symbol, for five seconds after every start, then
+turns off to save power. Switching modes restarts the box, so the new input
+shows up then too; so does the restart after a Bluetooth session ends.
+
+Wire VCC to 3V3 (not 5 V: the module pulls SDA and SCL up to its supply, and the
+Pico's pins are 3.3 V), GND to GND, SDA to GP4 and SCL to GP5. Without a display
+everything else works the same. The pins and the time are in `CMakeLists.txt`,
+the pictures in `src/display_images.h`. If the picture sits two pixels off to
+the side, the module has an SH1106 instead: add `DISPLAY_COLUMN_OFFSET=2`. Not
+run on hardware yet.
 
 ## Build
 
@@ -131,7 +147,7 @@ advice; if you intend to sell a product based on this, take proper counsel.
 |---|---|---|
 | `src/a2dp.c`, `avrcp.c`, `bt.c`, `sdp.c`, `main.c`, `btstack_audio_pico_i2s.*` | BlueKitchen GmbH; joba-1; xatxa4 | BlueKitchen BTstack licence (BSD-3-Clause **plus a non-commercial clause**) |
 | `src/audio_out.c` | BambooMaster; xatxa4 | MIT |
-| `src/audio_out.h`, `app_mode.*`, `mode_button.*`, `usb_dac.h`, `usb_dac_pcm.h` | xatxa4 | MIT |
+| `src/audio_out.h`, `app_mode.*`, `display.*`, `display_images.h`, `mode_button.*`, `usb_dac.h`, `usb_dac_pcm.h` | xatxa4 | MIT |
 | `src/usb_dac.c` | Raspberry Pi (Trading) Ltd.; BambooMaster; xatxa4 | BSD-3-Clause AND MIT |
 | `pico_i2s_pio/` (vendored, incl. `i2s.pio`) | BambooMaster | MIT — see `pico_i2s_pio/LICENSE` |
 | `pico_usb_device/` (vendored) | Raspberry Pi (Trading) Ltd.; one patch from BambooMaster's fork, one from xatxa4 | BSD-3-Clause — see `pico_usb_device/LICENSE` |
@@ -163,7 +179,7 @@ summary.
 
 ## What this means in practice
 
-The original work in this project (`audio_out.h`, `app_mode.*`, `mode_button.*`,
+The original work in this project (`audio_out.h`, `app_mode.*`, `display.*`, `display_images.h`, `mode_button.*`,
 `usb_dac.h`, `usb_dac_pcm.h`, and this project's own changes throughout) is offered under the **MIT Licence** —
 the most permissive of the licences involved. See `LICENSE`. The exception is
 `usb_dac.c`, which follows Raspberry Pi's BSD-3-Clause `usb_sound_card` for its
